@@ -115,9 +115,9 @@ def _capture_image_requests(client, monkeypatch):
     gateway = client.app.state.services.gateway
     original = gateway.generate_image
 
-    async def spy(req):
+    async def spy(req, **kw):
         seen.append(req)
-        return await original(req)
+        return await original(req, **kw)
 
     monkeypatch.setattr(gateway, "generate_image", spy)
     return seen
@@ -268,9 +268,9 @@ def _capture_image_requests(client, monkeypatch) -> list:
     gateway = client.app.state.services.gateway
     original, seen = gateway.generate_image, []
 
-    async def spy(req):
+    async def spy(req, **kw):
         seen.append(req)
-        return await original(req)
+        return await original(req, **kw)
 
     monkeypatch.setattr(gateway, "generate_image", spy)
     return seen

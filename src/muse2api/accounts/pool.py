@@ -185,8 +185,24 @@ class AccountPool:
         blocked = {a.id for a in usable if _kind_blocked_until(a, kind) > now}
         return set() if len(blocked) == len(usable) else blocked
 
+    def limit_of(self, acc: Account) -> int:
+        """Concurrent slots for ``acc``: ``meta.max_concurrency`` when an account needs
+        its own cap (a slow VM cannot take what a healthy one can), else the global one."""
+        try:
+            per_account = int(acc.meta.get("max_concurrency") or 0)
+        except (TypeError, ValueError):
+            per_account = 0
+        return max(1, per_account or self.max_concurrency)
+
+    def capacity(self, *, exclude: Iterable[str] = ()) -> int:
+        """Total slots of the usable accounts (what one batch may run at once)."""
+        now = time.time()
+        excluded = set(exclude)
+        return sum(self.limit_of(a) for a in self._accounts.values()
+                   if a.id not in excluded and a.enabled and a.is_available(now))
+
     def _candidates(
-        self, exclude: Iterable[str], kind: str | None = None
+        self, exclude: Iterable[str], kind: str | None = None, only: str | None = None
     ) -> tuple[list[Account], bool, float | None]:
         """Returns (free candidates, whether a usable account is merely busy, and the
         earliest time a cooling account comes back, if any)."""
@@ -194,12 +210,14 @@ class AccountPool:
         excluded = set(exclude) | self._kind_blocked(kind, now)
         free, busy, back_at = [], False, None
         for acc in self._accounts.values():
+            if only is not None and acc.id != only:
+                continue
             if acc.id in excluded or not acc.enabled or acc.status == AccountStatus.INVALID:
                 continue
             if not acc.is_available(now):  # cooling down
                 back_at = acc.cooldown_until if back_at is None else min(back_at, acc.cooldown_until)
                 continue
-            if self._inflight[acc.id] >= self.max_concurrency:
+            if self._inflight[acc.id] >= self.limit_of(acc):
                 busy = True
                 continue
             free.append(acc)
@@ -213,13 +231,20 @@ class AccountPool:
                    for a in self._accounts.values())
 
     async def acquire(
-        self, *, exclude: Iterable[str] = (), hint: str | None = None, kind: str | None = None
+        self, *, exclude: Iterable[str] = (), hint: str | None = None, kind: str | None = None,
+        only: str | None = None, timeout: float | None = None,
     ) -> Account:
+        """Take a slot on a free account.
+
+        ``only`` pins the call to one account and waits for one of *its* slots, which
+        is how a batch keeps an even split while still respecting each account's own
+        limit. ``timeout`` overrides ``acquire_timeout`` for that wait.
+        """
         exclude = tuple(exclude)
-        deadline = time.monotonic() + self.acquire_timeout
+        deadline = time.monotonic() + (self.acquire_timeout if timeout is None else timeout)
         async with self._cond:
             while True:
-                free, busy, back_at = self._candidates(exclude, kind)
+                free, busy, back_at = self._candidates(exclude, kind, only)
                 if free:
                     acc = self.strategy.choose(free, hint)
                     self._inflight[acc.id] += 1
@@ -273,9 +298,11 @@ class AccountPool:
 
     @asynccontextmanager
     async def lease(
-        self, *, exclude: Iterable[str] = (), hint: str | None = None, kind: str | None = None
+        self, *, exclude: Iterable[str] = (), hint: str | None = None, kind: str | None = None,
+        only: str | None = None, timeout: float | None = None,
     ) -> AsyncIterator[Lease]:
-        acc = await self.acquire(exclude=exclude, hint=hint, kind=kind)
+        acc = await self.acquire(exclude=exclude, hint=hint, kind=kind, only=only,
+                                 timeout=timeout)
         lease = Lease(acc)
         try:
             yield lease

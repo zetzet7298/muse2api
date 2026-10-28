@@ -4,8 +4,10 @@ Design notes
 ------------
 * One Chromium process; each account gets its own *browser context* (isolated
   cookie jar), so switching accounts never requires clearing cookies.
-* One tab per account, reused across requests. Per-account serialisation is
-  guaranteed by the account pool (``MUSE2API_ACCOUNT_MAX_CONCURRENCY=1``).
+* One tab (one CDP target, its own window) per request slot. The account pool caps
+  concurrent requests per account at ``MUSE2API_ACCOUNT_MAX_CONCURRENCY`` (default 5),
+  and each of those requests checks out its own tab, so parallel jobs never share a
+  page or a chat. A free tab is reused across requests; a busy one is never taken over.
 * A follow-up from the same user stays on that tab when the new ``messages``
   continue the conversation already on the page. Anything else opens a fresh
   thread, so two users never share a page.

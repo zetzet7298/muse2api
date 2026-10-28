@@ -49,6 +49,17 @@ class ImageGenerationRequest(_Lenient):
     user: str | None = None
 
 
+class ImageBatchRequest(_Lenient):
+    """Several image jobs run in parallel, spread over the account pool.
+
+    ``jobs[]`` entries are ordinary ``ImageGenerationRequest`` objects; the batch-level
+    ``async`` flag decides whether the whole batch becomes one background task.
+    """
+
+    jobs: list[ImageGenerationRequest] = Field(min_length=1)
+    async_: bool = Field(default=False, alias="async")
+
+
 class VideoCreateRequest(_Lenient):
     prompt: str = Field(min_length=1)
     model: str | None = None
@@ -69,6 +80,10 @@ class AccountCreate(BaseModel):
     cookies: dict[str, str] | str | list[dict[str, Any]]
     cookie_expires: dict[str, int] = Field(default_factory=dict)
     enabled: bool = True
+    max_concurrency: int | None = Field(
+        default=None, ge=1, le=32,
+        description="Per-account concurrent request cap; null uses "
+        "MUSE2API_ACCOUNT_MAX_CONCURRENCY.")
 
 
 class AccountsImportRequest(BaseModel):
@@ -82,6 +97,11 @@ class AccountUpdate(BaseModel):
     enabled: bool | None = None
     cookies: dict[str, str] | None = None
     cookie_expires: dict[str, int] | None = None
+    max_concurrency: int | None = Field(
+        default=None, ge=1, le=32,
+        description="Concurrent requests for this account; overrides "
+        "MUSE2API_ACCOUNT_MAX_CONCURRENCY (a slow VM often needs a lower cap), "
+        "null removes the override.")
 
 
 class KeyCreate(BaseModel):

@@ -72,11 +72,24 @@ class Settings(BaseSettings):
     )
     image_timeout: float = 240.0
     video_timeout: float = 600.0
+    image_batch_max_jobs: int = Field(
+        default=10,
+        description="Maximum number of jobs accepted by POST /v1/images/batch.",
+    )
+    batch_wait_timeout: float = Field(
+        default=1800.0,
+        description="How long one batch job may wait for a slot on its own account. "
+        "Jobs past an account's concurrency cap queue there instead of failing.",
+    )
 
     # --- account pool ---
     pool_strategy: PoolStrategyName = "affinity"
     pool_acquire_timeout: float = 60.0
-    account_max_concurrency: int = 1
+    account_max_concurrency: int = Field(
+        default=5,
+        description="Parallel requests per account (browser driver: one CDP tab/target each). "
+        "Batch jobs are spread across accounts up to this many each.",
+    )
     account_cooldown: float = 120.0
     max_failover: int = 2
 

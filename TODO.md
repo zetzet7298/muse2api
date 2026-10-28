@@ -25,6 +25,7 @@ Priorities: **P0** must be done first · **P1** core feature · **P2** better ex
 | C2 | `/v1/images/edits` endpoint | P1 | `api/routes/images.py` | | Not started |
 | C3 | Emulated tool calling | P2 | `core/prompt.py` | | Not started |
 | C4 | Streaming heartbeats to avoid client timeouts | P2 | `api/routes/chat.py` | | Done |
+| C5 | Parallel image batch (`POST /v1/images/batch`) | P1 | `api/routes/images.py` | | Done, with known bugs (see C5) |
 | D1 | Support more cookie import formats | P1 | `api/routes/admin.py` | | Done |
 | D2 | Cookie import browser extension | P2 | `web/extension/` | | Done |
 | D3 | Web admin console | P2 | `web/` (new) | | Not started |
@@ -123,6 +124,21 @@ Done. A follow-up whose `messages` continue the conversation already on the page
 ### C4 Streaming heartbeats to avoid client timeouts · P2
 - Streaming requests wait for the first chunk before responding, which can take up to 45 seconds (`first_token_timeout`). Some clients and reverse proxies time out in the meantime.
 - Approach: optionally return 200 immediately and send SSE comment lines (`: keepalive`) as heartbeats while waiting. The trade-off is that errors can then no longer be reported as HTTP status codes.
+
+### C5 Parallel image batch · P1
+- `POST /v1/images/batch` takes `{"jobs": [ImageGenerationRequest, ...]}` (max `MUSE2API_IMAGE_BATCH_MAX_JOBS`, 10) and returns `{"tasks": [...]}`; `"async": true` returns one task polled at `GET /v1/images/generations/{task_id}`.
+- Jobs run in parallel with `asyncio.gather`, each pinned to one account (`AccountPool.acquire(only=...)`) and waiting there for a free slot, so the split holds and no account exceeds its cap. Jobs are apportioned by capacity: with caps 5/5 a 10-job batch is 5/5, with caps 2/5 it is 3/7.
+- Per-account cap: `MUSE2API_ACCOUNT_MAX_CONCURRENCY` (default 5) with an optional `meta.max_concurrency` override via `POST/PATCH /admin/accounts`.
+- Browser driver: one tab (own window, own CDP target) per slot, so parallel jobs never share a page or a chat.
+- **Verified (mock driver, `tests/test_image_batch.py`)**: even split, capacity apportionment, per-account cap respected, one failing job does not abort the batch, async task path, reference-image limit.
+
+**Known bugs (live muse.ai run, 2 accounts, 2026-11) — batch is usable but not production-trustworthy:**
+1. **Every job in one batch can return the same image.** muse.ai's agent answers a repeated prompt from the conversation it already has, so look-alike prompts in one batch can come back identical. The batch path does start a fresh thread per tab, but nothing verifies that the returned media is new; a per-job nonce appended to the prompt (and dropped from `revised_prompt`) would be the cheap fix.
+2. **A repeated prompt can return an old result from another session.** Thread reuse (B2, hot page) serves the cached conversation when the same hint/prompt comes back, so a job may get the previous image instead of generating again.
+3. **Frequent 502/503 on parallel load.** Under 5 concurrent jobs on one account muse.ai intermittently dropped the websocket (`no close frame received or sent`) or returned an empty turn (`muse returned no media: empty reply`), and some jobs then took 250-600 s. Failure rate observed: 0/2 and 0/4 at cap 2+5, 1/10 to 5/10 at cap 5+5. Safe setting measured: **2 concurrent jobs per account**; a slower account needs its own lower cap (`meta.max_concurrency`).
+4. `muse rejected the prompt: HTTP None None` appears when the gateway handshake dies mid-prompt; the error text loses the status code and the job fails without retrying.
+
+**Decision (2026-11)**: muse.ai image quality was not good enough for the skin generation this was built for, so work on muse as an image backend stopped here. The endpoint stays for other uses; the four bugs above are the known state.
 
 ---
 

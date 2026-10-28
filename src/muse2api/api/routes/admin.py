@@ -74,8 +74,11 @@ def _build_account(item: AccountCreate) -> Account:
     expires = {k: v for k, v in expires.items() if k in cookies}
     if not cookies:
         raise InvalidRequest("cookies must not be empty")
-    return Account(label=item.label, cookies=cookies,
-                   cookie_expires={**expires, **item.cookie_expires}, enabled=item.enabled)
+    acc = Account(label=item.label, cookies=cookies,
+                  cookie_expires={**expires, **item.cookie_expires}, enabled=item.enabled)
+    if item.max_concurrency:
+        acc.meta["max_concurrency"] = item.max_concurrency
+    return acc
 
 
 def _get(svc: Services, account_id: str) -> Account:
@@ -139,6 +142,8 @@ async def update_account(account_id: str, body: AccountUpdate,
         acc.last_error = None
     if body.cookie_expires is not None:
         acc.cookie_expires = body.cookie_expires
+    if body.max_concurrency is not None:
+        acc.meta["max_concurrency"] = body.max_concurrency
     await svc.pool.upsert(acc)
     return {"account": acc.public()}
 

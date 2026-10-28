@@ -244,6 +244,21 @@ curl http://localhost:18610/v1/images/generations \
 curl http://localhost:18610/v1/images/generations/task_xxx -H "Authorization: Bearer $KEY"
 ```
 
+**Batch images: several jobs at once**
+
+`POST /v1/images/batch` runs up to `MUSE2API_IMAGE_BATCH_MAX_JOBS` (10) image jobs in parallel. Jobs are spread evenly over the account pool, at most `MUSE2API_ACCOUNT_MAX_CONCURRENCY` per account (5 by default: 10 jobs = 5 + 5 over two accounts), and the browser driver gives each job its own tab, so parallel jobs never share a page. Every job carries its own result or error — one failure does not kill the batch. The sync form answers after all jobs finish; `"async": true` returns one task to poll instead.
+
+```bash
+curl http://localhost:18610/v1/images/batch \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"jobs":[{"prompt":"a red apple, pixel art"},{"prompt":"a blue apple, pixel art"}],"async":true}'
+# -> {"id":"task_xxx","object":"image.task",...}
+curl http://localhost:18610/v1/images/generations/task_xxx -H "Authorization: Bearer $KEY"
+# -> result: {"count":2,"failed":0,"seconds":41.2,"tasks":[{"ok":true,"account_id":...,"result":{...}}]}
+```
+
+A batch bigger than the pool's capacity (accounts × per-account concurrency) is rejected with 400 instead of queueing, so the parallel split always holds.
+
 **Text to video (async task)**
 
 ```bash
@@ -273,6 +288,7 @@ curl http://localhost:18610/admin/accounts \
 | POST | `/v1/chat/completions` | Chat, streaming and non-streaming |
 | POST | `/v1/images/generations` · GET `/v1/images/generations/{id}` | Text to image (optional `image` references), returns `url` or `b64_json`; `"async": true` returns a task to poll |
 | POST | `/v1/images/edits` | Multipart `image`/`image[]` files + `prompt`, OpenAI-compatible |
+| POST | `/v1/images/batch` | Up to 10 image jobs in parallel, split over the account pool; `"async": true` returns one task |
 | POST | `/v1/videos` · GET `/v1/videos/{id}` | Create a video task · query a task |
 | GET | `/v1/media/{name}` | Download generated media |
 | GET/POST/PATCH/DELETE | `/admin/accounts[/{id}]` | Account CRUD |
@@ -325,7 +341,8 @@ All settings come from environment variables (prefix `MUSE2API_`) or a `.env` fi
 | `MUSE2API_PUBLIC_BASE` | empty | Public base URL used in media links; derived from the request when empty |
 | `MUSE2API_POOL_STRATEGY` | `lru` | Account scheduling: `lru` / `round_robin` / `affinity` |
 | `MUSE2API_MAX_FAILOVER` | `2` | Maximum number of retries on another account |
-| `MUSE2API_ACCOUNT_MAX_CONCURRENCY` | `1` | Parallel requests per account (browser driver: one tab each); 4 works well |
+| `MUSE2API_ACCOUNT_MAX_CONCURRENCY` | `5` | Parallel requests per account (browser driver: one CDP tab/target each). 5 per account makes a 10-job batch run 5+5 over two accounts; one account handled 8 images in parallel. |
+| `MUSE2API_IMAGE_BATCH_MAX_JOBS` | `10` | Most jobs accepted by one `POST /v1/images/batch` |
 | `MUSE2API_CHROMIUM_PATH` | auto-detected | Path to the browser executable |
 | `MUSE2API_KEEPALIVE_ENABLED` | `false` | Periodically renew sessions in the background |
 | `MUSE2API_WAKE_CONFIRM_S` | `20` | Seconds to wait for a woken VM to report `RUNNING` |
