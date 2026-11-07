@@ -70,6 +70,11 @@ class Settings(BaseSettings):
         description="SSE ': keepalive' comment interval while waiting for the first "
         "stream token; 0 disables. Keeps idle clients/proxies from timing out.",
     )
+    ack_timeout: float = Field(
+        default=180.0,
+        description="http driver: how long to wait for muse to accept a prompt (the chat.stream ack). "
+        "A busy VM acks after a minute or more; giving up earlier re-sends a prompt muse already runs.",
+    )
     image_timeout: float = 240.0
     video_timeout: float = 600.0
     image_batch_max_jobs: int = Field(

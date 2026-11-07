@@ -900,6 +900,9 @@ class ChatSession:
                 continue
             if frame["stream_id"] == stream_id and frame["kind"] == "response":
                 body = decode_body(frame["body"], frame["headers"])
+                if frame["status"] != 200 and not frame["end_body"]:
+                    # errors arrive as an empty response + a body chunk ({"ok":false,"error":...})
+                    body += self._rest_of_body(stream_id, time.time() + 5)
                 try:
                     data = json.loads(body) if body else {}
                 except Exception:
@@ -909,13 +912,61 @@ class ChatSession:
             self._buffered.extend(self._records(frame))
         return None, None
 
+    def _rest_of_body(self, stream_id: int, end: float) -> bytes:
+        out = bytearray()
+        while time.time() < end:
+            frame = self.gw.recv_frame(timeout=max(0.5, end - time.time()))
+            if frame is None:
+                break
+            if frame["stream_id"] != stream_id:
+                self._buffered.extend(self._records(frame))
+                continue
+            if frame["kind"] == "body_chunk":
+                out += frame["data"]
+            if frame["kind"] == "reset" or frame.get("end_body"):
+                break
+        return bytes(out)
+
+    def archive_finished(self, timeout: float = 120.0) -> int:
+        """Archive every finished (not running) thread; returns how many were archived.
+
+        Threads are never cleaned up by muse itself: once an account holds ~2000 open threads the
+        VM answers every new one with 500 "failed to create session" (and acks slowly well before
+        that). Requests are pipelined over this tunnel, 50 at a time."""
+        status, _, body = self.fetch("/api/session/list", timeout=60)
+        if status != 200:
+            raise GatewayError(f"/api/session/list failed: HTTP {status}")
+        sessions = (json.loads(body or b"{}").get("result") or {}).get("sessions") or []
+        todo = [x["session_id"] for x in sessions
+                if x.get("is_thread") and not x.get("archived") and x.get("status") != "running"]
+        done = 0
+        end = time.time() + timeout
+        for i in range(0, len(todo), 50):
+            pending = set()
+            for sid in todo[i:i + 50]:
+                req = json.dumps({"method": "/api/session/archive", "session_id": sid}).encode()
+                pending.add(self.gw.http("POST", "/session/archive", req))
+            while pending and time.time() < end:
+                frame = self.gw.recv_frame(timeout=min(15, max(0.5, end - time.time())))
+                if frame is None:
+                    continue
+                if frame["kind"] == "response" and frame["stream_id"] in pending:
+                    pending.discard(frame["stream_id"])
+                    done += frame["status"] == 200
+                elif frame["stream_id"] not in pending:
+                    self._buffered.extend(self._records(frame))
+            if time.time() >= end:
+                break
+        return done
+
     def wait_turn(self, baseline_seq: int = 0, max_seconds: float = 900.0, grace: float = 2.0, on_event=None,
-                  expected_media: int = 1):
+                  expected_media: int = 1, require_user: bool = False):
         """Read the event stream until the agent turn finishes.
 
         End of turn = `task.status: completed` (or `expected_media` presentation events)
         with seq > baseline, then `grace` seconds to pick up trailing events. Image-only turns
         never emit `delta.message_done`, so watching for that alone hangs until the timeout.
+        ``require_user``: only end after this turn's `message.user` (replaying a new thread).
         """
         events = list(self._buffered)
         self._buffered.clear()
@@ -944,6 +995,8 @@ class ChatSession:
                 if len(seen_paths) >= max(1, expected_media) and done_at is None:
                     done_at = time.time() + 1.5
             if done_at is None:
+                if require_user and not saw_user:
+                    return  # a new thread's idle snapshot says `completed` before the turn has started
                 if rec.get("event") == "task.status" and payload.get("status") == "completed":
                     done_at = time.time()
                 elif rec.get("event") == "delta.message_done" and expected_media <= 1 and len(seen_paths) >= 1:

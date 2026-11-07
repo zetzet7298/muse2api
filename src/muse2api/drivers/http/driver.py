@@ -10,6 +10,8 @@ Completion is event-driven: a turn ends as soon as the agent emits its media (or
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import mimetypes
 import tempfile
 import threading
@@ -34,6 +36,8 @@ from ..base import (
     VideoRequest,
 )
 from . import muse_client as mc
+
+log = logging.getLogger(__name__)
 
 _DONE = object()
 
@@ -119,19 +123,48 @@ class HttpDriver(MuseDriver):
             raise last
 
     def _turn(self, account: Account, prompt: str, images: list[str], *, expected: int, timeout: float,
-              on_text=None, cancel: threading.Event | None = None):
-        """Blocking: one prompt -> (chat session, events, media). The caller closes ``cs.gw.ws``."""
+              on_text=None, cancel: threading.Event | None = None, fresh_thread: bool = False):
+        """Blocking: one prompt -> (chat session, events, media). The caller closes ``cs.gw.ws``.
+
+        ``fresh_thread``: send into a brand-new thread (a new random session id, as the web app's
+        "new thread" does) instead of the account's main chat. Parallel media jobs otherwise share
+        one transcript: each picks up the others' files, and the agent answers a repeated request
+        with the earlier file."""
         rest = mc.MuseRest(_cookie_header(account))
         try:
             gw, ws = self._open(rest)
         except Exception as exc:
             raise _wrap(exc) from exc
+        cs = mc.ChatSession(rest, gw, ws)
         try:
-            cs = mc.ChatSession(rest, gw, ws)
-            cs.subscribe(None)
-            session, baseline = cs.drain_baseline(2.0)
-            sid = cs.send(prompt, session_id=session, images=images)
-            status, ack = cs.wait_ack(sid)
+            ack_timeout = self.settings.ack_timeout
+            if fresh_thread:
+                # The thread only exists once the first message lands, so subscribe after the ack
+                # and replay it from the start: every event in it belongs to this turn. (Subscribing
+                # earlier replays the idle thread's `task.status: completed`, ending the turn at once.)
+                session, baseline = str(uuid.uuid4()), 0
+                sid = cs.send(prompt, session_id=session, images=images)
+                cs.session_id = session
+                status, ack = cs.wait_ack(sid, timeout=ack_timeout)
+                if status == 500 and "failed to create session" in json.dumps(ack):
+                    # The account is full of old threads: archive the finished ones, then retry once.
+                    swept = cs.archive_finished()
+                    log.warning("%s: muse could not open a thread; archived %d old threads, retrying",
+                                account.id, swept)
+                    session = str(uuid.uuid4())
+                    sid = cs.send(prompt, session_id=session, images=images)
+                    cs.session_id = session
+                    status, ack = cs.wait_ack(sid, timeout=ack_timeout)
+                if status == 200:
+                    cs.subscribe(session)
+            else:
+                cs.subscribe(None)
+                session, baseline = cs.drain_baseline(2.0)
+                sid = cs.send(prompt, session_id=session, images=images)
+                status, ack = cs.wait_ack(sid, timeout=ack_timeout)
+            cs.session_id = session
+            if status is None:
+                raise UpstreamError(f"muse did not accept the prompt within {ack_timeout:.0f}s (VM busy)")
             if status != 200:
                 raise UpstreamError(f"muse rejected the prompt: HTTP {status} {ack}")
 
@@ -144,13 +177,28 @@ class HttpDriver(MuseDriver):
                         on_text(text)
 
             events = cs.wait_turn(baseline_seq=baseline, max_seconds=timeout, grace=0.5,
-                                  on_event=on_event, expected_media=max(1, expected))
+                                  on_event=on_event, expected_media=max(1, expected),
+                                  require_user=fresh_thread)
             return cs, events, mc.collect_media(events, baseline)
         except Exception as exc:
+            if fresh_thread and cs.session_id:
+                self._archive(cs)  # a failed one-off thread would otherwise stay open forever
             ws.close()
             if isinstance(exc, InterruptedError):
                 raise
             raise _wrap(exc) from exc
+
+    @staticmethod
+    def _archive(cs) -> None:
+        """Best effort: archive the one-off media thread so the account's thread list stays clean.
+        The daemon wants the route repeated in the body as ``method`` (it answers 400 otherwise)."""
+        if not cs.session_id:
+            return
+        try:
+            body = json.dumps({"method": "/api/session/archive", "session_id": cs.session_id}).encode()
+            cs.wait_ack(cs.gw.http("POST", "/session/archive", body), timeout=10)
+        except Exception as exc:  # noqa: BLE001 - never fail a finished job over housekeeping
+            log.debug("archive %s failed: %s", cs.session_id, exc)
 
     def _download_media(self, cs, media: dict, kind: str) -> list[MediaResult]:
         out: list[MediaResult] = []
@@ -169,7 +217,8 @@ class HttpDriver(MuseDriver):
         def work() -> list[MediaResult]:
             with tempfile.TemporaryDirectory() as d:
                 cs, events, media = self._turn(account, prompt, _stage_images(images, d),
-                                               expected=expected, timeout=timeout, cancel=stop)
+                                               expected=expected, timeout=timeout, cancel=stop,
+                                               fresh_thread=True)
                 try:
                     if not media:
                         text = "".join((e.get("payload") or {}).get("text", "")
@@ -180,6 +229,7 @@ class HttpDriver(MuseDriver):
                         raise UpstreamError(f"muse returned no {kind} in this turn")
                     return results
                 finally:
+                    self._archive(cs)
                     try:
                         cs.gw.ws.close()
                     except Exception:
@@ -260,7 +310,11 @@ class HttpDriver(MuseDriver):
         prompt += _aspect_hint(req.size)
         imgs = [req.first_frame] if req.first_frame else []
         if imgs:
-            prompt += " Use the attached image as the first frame."
+            prompt += " Use the first attached image as the first frame."
+        if req.reference_images:
+            imgs += req.reference_images
+            prompt += (" The other attached image(s) are guides only (motion / style reference):"
+                       " follow them, but never show them in the video.")
         results = await self._run_media(account, prompt, imgs, "video", 1, req.timeout, req.cancel)
         if req.on_progress:
             req.on_progress(100)

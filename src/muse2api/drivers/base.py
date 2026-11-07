@@ -60,6 +60,8 @@ class VideoRequest:
     size: str | None = None
     duration: int | None = None
     first_frame: InputImage | None = None
+    # Extra guide images (motion sheet, style refs) sent after the first frame; never used as a frame.
+    reference_images: list[InputImage] = field(default_factory=list)
     timeout: float = 600.0
     on_progress: ProgressCallback | None = None
     cancel: asyncio.Event | None = None

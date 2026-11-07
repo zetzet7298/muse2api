@@ -35,11 +35,12 @@ async def create_video(body: VideoCreateRequest, request: Request,
     request.state.model = body.model or spec.id
     frame_ref = body.image or body.input_reference
     first_frame = InputImage(*(await load_image_ref(frame_ref))) if frame_ref else None
+    refs = [InputImage(*(await load_image_ref(r))) for r in (body.reference_images or [])]
     base = public_base(request)
 
     async def runner(progress) -> dict:
         req = VideoRequest(prompt=body.prompt, model=spec.id, size=body.size,
-                           duration=body.duration or body.seconds, first_frame=first_frame,
+                           duration=body.duration or body.seconds, first_frame=first_frame, reference_images=refs,
                            timeout=svc.settings.video_timeout, on_progress=progress)
         result = await svc.gateway.generate_video(req)
         name = svc.media.save(result.data, result.mime, prefix="vid")

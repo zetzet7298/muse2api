@@ -68,6 +68,7 @@ class VideoCreateRequest(_Lenient):
     seconds: int | None = Field(default=None, ge=1, le=60)
     image: str | None = Field(default=None, description="First frame as data URL or http(s) URL")
     input_reference: str | None = None
+    reference_images: list[str] | None = Field(default=None, description="Extra guide images (data URL or http(s) URL)")
 
 
 class AccountCreate(BaseModel):
