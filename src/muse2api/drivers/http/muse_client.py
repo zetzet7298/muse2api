@@ -634,7 +634,6 @@ def open_gateway(rest: MuseRest, vm_id: str | None = None, gateway_url: str | No
         max_size=None,
         open_timeout=30,
         close_timeout=5,
-        legacy=True,
     )
 
     hs = NoiseXXInitiator()
