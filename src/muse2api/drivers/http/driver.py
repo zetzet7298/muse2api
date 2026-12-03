@@ -64,10 +64,14 @@ def _aspect_hint(size: str | None) -> str:
 
 
 def _stage_images(images: list[InputImage], workdir: str) -> list[str]:
+    # muse saves attachments into the account's shared sandbox workspace under their file name:
+    # parallel jobs on one account that all upload "ref0.png" overwrite each other's reference
+    # and draw the wrong subject. A unique name per call keeps every job on its own image.
+    tag = uuid.uuid4().hex[:12]
     paths = []
     for i, img in enumerate(images):
         ext = mimetypes.guess_extension(img.mime) or ".png"
-        p = Path(workdir) / f"ref{i}{ext}"
+        p = Path(workdir) / f"ref_{tag}_{i}{ext}"
         p.write_bytes(img.data)
         paths.append(str(p))
     return paths
