@@ -21,6 +21,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
+from ... import proxies
 from ...accounts.model import Account
 from ...config import Settings
 from ...errors import UpstreamAuthError, UpstreamError
@@ -72,6 +73,18 @@ def _stage_images(images: list[InputImage], workdir: str) -> list[str]:
     return paths
 
 
+def _proxy_failure(exc: Exception) -> bool:
+    """Connection-level failure that a different proxy could fix (not a muse answer)."""
+    import requests
+    if isinstance(exc, (requests.exceptions.ProxyError, requests.exceptions.ConnectTimeout,
+                        requests.exceptions.SSLError, ConnectionError, TimeoutError)):
+        return True
+    if isinstance(exc, (TypeError, ValueError, AttributeError)):  # our bug, not the proxy
+        return False
+    text = str(exc).lower()
+    return any(w in text for w in ("proxy", "tunnel", "407", "timed out during opening handshake"))
+
+
 def _wrap(exc: Exception) -> UpstreamError:
     if isinstance(exc, UpstreamError):
         return exc
@@ -89,6 +102,10 @@ class HttpDriver(MuseDriver):
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+
+    def _proxy(self, account: Account, avoid: set[str] | None = None) -> str | None:
+        """Sticky per-account proxy IP (one muse account per IP), see ``muse2api.proxies``."""
+        return proxies.proxy_for(account.id, self.settings.data_dir, avoid=avoid)
 
     # -- gateway plumbing ------------------------------------------------- #
     @staticmethod
@@ -130,9 +147,17 @@ class HttpDriver(MuseDriver):
         "new thread" does) instead of the account's main chat. Parallel media jobs otherwise share
         one transcript: each picks up the others' files, and the agent answers a repeated request
         with the earlier file."""
-        rest = mc.MuseRest(_cookie_header(account))
+        rest = mc.MuseRest(_cookie_header(account), proxy=self._proxy(account))
         try:
-            gw, ws = self._open(rest)
+            try:
+                gw, ws = self._open(rest)
+            except Exception as exc:
+                if not rest.proxy or not _proxy_failure(exc):
+                    raise
+                dead = proxies.host_of(rest.proxy)
+                log.warning("account %s: proxy %s failed (%s), switching", account.id, dead, type(exc).__name__)
+                rest = mc.MuseRest(_cookie_header(account), proxy=self._proxy(account, avoid={dead}))
+                gw, ws = self._open(rest)
         except Exception as exc:
             raise _wrap(exc) from exc
         cs = mc.ChatSession(rest, gw, ws)
@@ -321,4 +346,4 @@ class HttpDriver(MuseDriver):
         return results[0]
 
     async def renew_session(self, account: Account) -> SessionInfo:
-        return await muse.renew_session(account.cookies)
+        return await muse.renew_session(account.cookies, proxy=self._proxy(account))

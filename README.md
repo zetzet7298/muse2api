@@ -348,6 +348,12 @@ All settings come from environment variables (prefix `MUSE2API_`) or a `.env` fi
 | `MUSE2API_WAKE_CONFIRM_S` | `20` | Seconds to wait for a woken VM to report `RUNNING` |
 | `MUSE2API_QUOTA_CACHE_S` | `1800` | How long a quota reading is reused before muse.ai is asked again |
 | `MUSE2API_MATTING_MODEL` | `birefnet-general` | Model for `background: "transparent"` (`birefnet-general-lite` is faster) |
+| `MUSE2API_ACCOUNT_PROXY` | `1` | One muse account per proxy IP (http driver + `tools/muse_login.py`); `0` = everything from the PC IP |
+| `MUSE2API_PROXY_FILE` | `~/.hy3d/proxy.json` | Proxy list (`"static"`: `host:port:user:pass`, Webshare, kept in sync by hy3d-api from `~/.webshare/keys.json`) |
+
+### Per-account proxy (2026-12-03)
+`src/muse2api/proxies.py`: each account gets its own proxy IP, stored in `data/proxy-map.json` (`{account_id: "host:port" | "direct"}`) so it keeps that IP across restarts. A new account takes the first IP no other muse account holds; when every IP is taken it falls back to the PC IP (`direct`) and moves to a proxy as soon as one frees up. A proxy that fails at connection level is swapped for a free one and the new choice is saved. Other providers (ElevenLabs, hy3d) may share the same IPs; only muse accounts are 1:1.
+The http driver sends the session REST calls and the session renewal through the proxy, and opens the gateway websocket through an HTTP CONNECT tunnel (`muse_client.proxy_tunnel`, because websockets < 15 has no `proxy=`). Media downloads stay direct. `tools/muse_login.py` runs Chrome through a local auth-free relay to the same IP (`email:<address>` key until the account is imported, then handed to its id).
 
 ## Roadmap
 

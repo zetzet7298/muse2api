@@ -420,9 +420,12 @@ def parse_rv_challenge(payload: bytes):
 
 
 class MuseRest:
-    def __init__(self, cookie: str, origin: str = MUSE_ORIGIN):
+    def __init__(self, cookie: str, origin: str = MUSE_ORIGIN, proxy: str | None = None):
         self.origin = origin.rstrip("/")
+        self.proxy = proxy  # per-account proxy (muse2api.proxies); None = PC IP / env
         self.session = requests.Session()
+        if proxy:
+            self.session.proxies.update({"http": proxy, "https": proxy})
         self.session.headers.update(
             {
                 "cookie": cookie,
@@ -579,6 +582,37 @@ class Gateway:
 # --------------------------------------------------------------------------- #
 
 
+def proxy_tunnel(proxy_url: str, host: str, port: int, timeout: float = 20.0):
+    """TCP socket tunnelled to host:port through an HTTP proxy (CONNECT, Basic auth).
+
+    websockets < 15 has no ``proxy=`` argument; its ``connect(sock=...)`` takes this
+    socket and still does TLS with the right server name. Per-account proxy: see
+    ``muse2api.proxies``."""
+    import base64
+    import socket
+    from urllib.parse import urlparse
+
+    up = urlparse(proxy_url)
+    sock = socket.create_connection((up.hostname, up.port), timeout=timeout)
+    req = f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n"
+    if up.username:
+        cred = base64.b64encode(f"{up.username}:{up.password}".encode()).decode()
+        req += f"Proxy-Authorization: Basic {cred}\r\n"
+    sock.sendall((req + "\r\n").encode())
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        buf += chunk
+    status = buf.split(b"\r\n", 1)[0].decode(errors="replace")
+    if " 200" not in status:
+        sock.close()
+        raise ConnectionError(f"proxy CONNECT failed: {status}")
+    sock.settimeout(None)
+    return sock
+
+
 def open_gateway(rest: MuseRest, vm_id: str | None = None, gateway_url: str | None = None, vm_name: str | None = None):
     """Returns (Gateway, ws)."""
     from websockets.sync.client import connect
@@ -634,6 +668,7 @@ def open_gateway(rest: MuseRest, vm_id: str | None = None, gateway_url: str | No
         max_size=None,
         open_timeout=30,
         close_timeout=5,
+        **({"sock": proxy_tunnel(rest.proxy, GATEWAY_HOST, 443)} if getattr(rest, "proxy", None) else {}),
     )
 
     hs = NoiseXXInitiator()

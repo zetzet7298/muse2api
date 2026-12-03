@@ -85,6 +85,7 @@ async def renew_session(
     poll_s: float = WAKE_POLL_SECONDS,
     sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
+    proxy: str | None = None,
 ) -> SessionInfo:
     """Hit the session endpoint, which rotates short-lived cookies via Set-Cookie,
     and optionally wake the account's cloud workspace so the first request is fast.
@@ -104,7 +105,7 @@ async def renew_session(
     }
     jar = dict(cookies)
     expires: dict[str, int] = {}
-    async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
+    async with httpx.AsyncClient(timeout=timeout, headers=headers, proxy=proxy) as client:
         resp = await client.get(SESSION_API, headers={"Cookie": cookie_header(jar)})
         if resp.status_code in (401, 403):
             raise UpstreamAuthError(f"session rejected by upstream (HTTP {resp.status_code})")
