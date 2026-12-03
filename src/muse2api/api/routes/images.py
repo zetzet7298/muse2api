@@ -198,10 +198,13 @@ async def _run_batch(body: ImageBatchRequest, refs: list[list[InputImage]], base
                   account: Account) -> dict:
         item: dict = {"prompt": job.prompt, "account_id": account.id, "task_id": None}
         try:
-            item.update(ok=True,
-                        result=await _run(job, job_refs, base, svc, only=account.id,
-                                          timeout=svc.settings.batch_wait_timeout),
-                        error=None)
+            pull = svc.settings.batch_balance == "pull"
+            if pull:
+                item["account_id"] = None  # picked by the pool when the job starts
+            result = await _run(job, job_refs, base, svc, failover=pull,
+                                only=None if pull else account.id,
+                                timeout=svc.settings.batch_wait_timeout)
+            item.update(ok=True, result=result, error=None)
         except Exception as exc:  # noqa: BLE001 - one job must not kill the batch
             item.update(ok=False, result=None, error={
                 "message": getattr(exc, "message", None) or str(exc),

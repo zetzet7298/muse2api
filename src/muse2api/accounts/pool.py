@@ -99,7 +99,26 @@ class AffinityStrategy:
         return acc
 
 
+class LeastBusyStrategy:
+    """Load balancing: the free account with the lowest share of its slots in use wins,
+    ties go to the one idle longest. Needs the pool's in-flight counts (``bind``)."""
+
+    def __init__(self) -> None:
+        self._pool: AccountPool | None = None
+
+    def bind(self, pool: AccountPool) -> None:
+        self._pool = pool
+
+    def choose(self, candidates: list[Account], hint: str | None) -> Account:
+        pool = self._pool
+        if pool is None:
+            return min(candidates, key=lambda a: a.last_used_at)
+        return min(candidates, key=lambda a: (pool._inflight[a.id] / pool.limit_of(a),
+                                              a.last_used_at, a.id))
+
+
 STRATEGIES: dict[str, type] = {
+    "least_busy": LeastBusyStrategy,
     "round_robin": RoundRobinStrategy,
     "lru": LRUStrategy,
     "affinity": AffinityStrategy,
@@ -129,6 +148,8 @@ class AccountPool:
     ) -> None:
         self.store = store
         self.strategy: Strategy = STRATEGIES[strategy]()
+        if hasattr(self.strategy, "bind"):
+            self.strategy.bind(self)
         self.max_concurrency = max(1, max_concurrency)
         self.cooldown = cooldown
         self.acquire_timeout = acquire_timeout

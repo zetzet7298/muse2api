@@ -11,7 +11,7 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DriverName = Literal["mock", "browser", "http"]
-PoolStrategyName = Literal["round_robin", "lru", "affinity"]
+PoolStrategyName = Literal["least_busy", "round_robin", "lru", "affinity"]
 
 
 class Settings(BaseSettings):
@@ -80,6 +80,12 @@ class Settings(BaseSettings):
     image_batch_max_jobs: int = Field(
         default=10,
         description="Maximum number of jobs accepted by POST /v1/images/batch.",
+    )
+    batch_balance: Literal["pull", "pin"] = Field(
+        default="pull",
+        description="pull: every batch job takes the least busy free account when it starts "
+        "(work stealing, no account idles while jobs wait). pin: jobs are split evenly "
+        "up front and each waits for a slot on its own account.",
     )
     batch_wait_timeout: float = Field(
         default=1800.0,

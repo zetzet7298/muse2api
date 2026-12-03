@@ -130,3 +130,12 @@ async def test_other_upstream_errors_still_cool_down(tmp_path):
         async with pool.lease():
             raise UpstreamError("browser error")
     assert pool.get("a0").status == AccountStatus.COOLING
+
+
+async def test_least_busy_spreads_held_slots_evenly(tmp_path):
+    pool = await _pool(tmp_path, n=5, strategy="least_busy", max_concurrency=3)
+    held = [await pool.acquire() for _ in range(10)]
+    counts = sorted(sum(1 for a in held if a.id == f"a{i}") for i in range(5))
+    assert counts == [2, 2, 2, 2, 2]
+    for a in held:
+        await pool.release(a)
